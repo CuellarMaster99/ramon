@@ -27,10 +27,9 @@ volatile long encoderPos2 = 0;
 long lastEncoderPos1 = 0;
 long lastEncoderPos2 = 0;
 
-const int PPR = 495;
+const int PPR = 234;   // 🔥 VALOR REAL MEDIDO
 
 // ====== TIEMPO ======
-const float dt = 0.02;
 unsigned long lastTime = 0;
 
 // ====== VELOCIDADES ======
@@ -48,7 +47,7 @@ float error2 = 0, lastError2 = 0, integral2 = 0, output2 = 0;
 void setup() {
 
   Serial.begin(115200);
-  delay(2000);  // Esperar a que abra el monitor serial
+  delay(2000);
 
   pinMode(IN1, OUTPUT); pinMode(IN2, OUTPUT);
   pinMode(IN3, OUTPUT); pinMode(IN4, OUTPUT);
@@ -61,11 +60,14 @@ void setup() {
   attachInterrupt(digitalPinToInterrupt(ENCODER1_A), encoder1ISR, RISING);
   attachInterrupt(digitalPinToInterrupt(ENCODER2_A), encoder2ISR, RISING);
 
+  // PWM moderno ESP32
   ledcAttach(ENA, PWM_FREQ, PWM_RESOLUTION);
   ledcAttach(ENB, PWM_FREQ, PWM_RESOLUTION);
 
   stopMotor1();
   stopMotor2();
+
+  lastTime = millis();
 
   Serial.println("Sistema iniciado...");
 }
@@ -76,9 +78,7 @@ void loop() {
 
     calcularRPM();
     pidControl();
-    imprimirDatos();   // 👈 AHORA SI IMPRIME
-
-    lastTime = millis();
+    imprimirDatos();
   }
 
   if (Serial.available()) processSerialCommand();
@@ -89,30 +89,27 @@ void imprimirDatos() {
 
   Serial.print("RPM1:");
   Serial.print(rpm1);
-  Serial.print("  ");
-
-  Serial.print("RPM2:");
+  Serial.print("  RPM2:");
   Serial.print(rpm2);
-  Serial.print("  ");
 
-  Serial.print("T1:");
+  Serial.print("  T1:");
   Serial.print(targetRPM1);
-  Serial.print("  ");
-
-  Serial.print("T2:");
+  Serial.print("  T2:");
   Serial.print(targetRPM2);
-  Serial.print("  ");
 
-  Serial.print("ENC1:");
+  Serial.print("  ENC1:");
   Serial.print(encoderPos1);
-  Serial.print("  ");
-
-  Serial.print("ENC2:");
+  Serial.print("  ENC2:");
   Serial.println(encoderPos2);
 }
 
 // ====== CALCULAR RPM ======
 void calcularRPM() {
+
+  unsigned long currentTime = millis();
+  float deltaTime = (currentTime - lastTime) / 1000.0; // segundos
+
+  if (deltaTime <= 0) return;
 
   long pos1, pos2;
 
@@ -127,39 +124,55 @@ void calcularRPM() {
   lastEncoderPos1 = pos1;
   lastEncoderPos2 = pos2;
 
-  rpm1 = (delta1 / (float)PPR) * (60.0 / dt);
-  rpm2 = (delta2 / (float)PPR) * (60.0 / dt);
+  rpm1 = (delta1 * 60.0) / (PPR * deltaTime);
+  rpm2 = (delta2 * 60.0) / (PPR * deltaTime);
 
+  rpm1 = fabs(rpm1);
+  rpm2 = fabs(rpm2);
+
+  // Filtro exponencial
   rpmFiltrada1 = 0.7 * rpmFiltrada1 + 0.3 * rpm1;
   rpmFiltrada2 = 0.7 * rpmFiltrada2 + 0.3 * rpm2;
 
   rpm1 = rpmFiltrada1;
   rpm2 = rpmFiltrada2;
+
+  lastTime = currentTime;
 }
 
 // ====== PID ======
 void pidControl() {
 
+  float dt = 0.02;  // 20 ms
+
+  // ---- Motor 1 ----
   error1 = targetRPM1 - rpm1;
   integral1 += error1 * dt;
   integral1 = constrain(integral1, -400, 400);
+
   float derivative1 = (error1 - lastError1) / dt;
+
   output1 = Kp1 * error1 + Ki1 * integral1 + Kd1 * derivative1;
   output1 = constrain(output1, -255, 255);
+
   setMotor1(output1);
   lastError1 = error1;
 
+  // ---- Motor 2 ----
   error2 = targetRPM2 - rpm2;
   integral2 += error2 * dt;
   integral2 = constrain(integral2, -400, 400);
+
   float derivative2 = (error2 - lastError2) / dt;
+
   output2 = Kp2 * error2 + Ki2 * integral2 + Kd2 * derivative2;
   output2 = constrain(output2, -255, 255);
+
   setMotor2(output2);
   lastError2 = error2;
 }
 
-// ====== MOTORES ======
+// ====== CONTROL MOTORES ======
 void setMotor1(float speed) {
   if (speed > 0) {
     digitalWrite(IN1, HIGH);
@@ -217,7 +230,6 @@ void processSerialCommand() {
 
   if (cmd.startsWith("m1=")) targetRPM1 = cmd.substring(3).toFloat();
   else if (cmd.startsWith("m2=")) targetRPM2 = cmd.substring(3).toFloat();
-
   else if (cmd == "stop1") { targetRPM1 = 0; stopMotor1(); }
   else if (cmd == "stop2") { targetRPM2 = 0; stopMotor2(); }
 }
